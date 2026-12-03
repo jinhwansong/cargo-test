@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Rust tests & clippy
+        run: |
+          cargo test
+          cargo clippy --all-targets -- -D warnings
+
+      - name: Install wasm-bindgen-cli matching Cargo.lock
+        run: cargo install --locked wasm-bindgen-cli --version 0.2.130
+
+      - name: Build dual Wasm targets (web + nodejs)
+        run: |
+          cargo build --release --target wasm32-unknown-unknown -p geo-wasm
+          wasm-bindgen --target web --out-dir web/src/wasm target/wasm32-unknown-unknown/release/geo_wasm.wasm
+          wasm-bindgen --target nodejs --out-dir packages/cli/wasm target/wasm32-unknown-unknown/release/geo_wasm.wasm
+
+      - name: Verify existing Vite web app build
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build & test Node CLI
+        working-directory: packages/cli
+        run: |
+          npm ci
+          npm run build
+          npm test
+
+      - name: Verify npm pack tarball in clean consumer project
+        run: node scripts/verify-tarball.mjs
+
+      - name: Pack release candidate tarball artifact
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
+        working-directory: packages/cli
+        run: |
+          mkdir -p ../../release-tarball
+          npm pack --pack-destination ../../release-tarball
+
+      - name: Upload release candidate tarball
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-release-tarball
+          path: release-tarball/*.tgz
+
+  verify-min-node-22-0-0:
+    name: Verify .tgz on exact Node 22.0.0 (Ubuntu)
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.0.0'
+
+      - name: Download release candidate tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: cli-release-tarball
+          path: release-tarball
+
+      - name: Verify installed CLI exit codes (0 / 1 / 2) on Node 22.0.0 without Rust
+        run: |
+          node -v
+          TGZ=$(ls release-tarball/*.tgz | head -n 1)
+          node scripts/verify-tarball.mjs --tarball "$TGZ"

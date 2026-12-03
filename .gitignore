@@ -1,0 +1,16 @@
+/target/
+**/node_modules/
+/web/dist/
+/packages/cli/dist/
+/release-tarball/
+*.tgz
+.DS_Store
+
+# Generated Wasm artifacts (rebuilt cleanly in CI via dual-target wasm-bindgen)
+/web/src/wasm/*.wasm
+/web/src/wasm/*.js
+/web/src/wasm/*.d.ts
+/packages/cli/wasm/*.wasm
+/packages/cli/wasm/*.js
+/packages/cli/wasm/*.d.ts
+

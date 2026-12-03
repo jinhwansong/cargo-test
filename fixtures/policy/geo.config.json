@@ -1,0 +1,7 @@
+{
+  "baseUrl": "https://docs.example.com/",
+  "policies": [
+    { "path": "/docs/**", "bots": { "OAI-SearchBot": "allow", "GPTBot": "disallow" } },
+    { "path": "/docs/drafts/**", "bots": { "OAI-SearchBot": "disallow" } }
+  ]
+}

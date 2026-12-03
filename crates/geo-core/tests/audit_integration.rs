@@ -1,0 +1,212 @@
+use geo_core::{
+    Category, CheckOutcome, CheckStatus, DocumentInput, GeoAnalyzer, GeoError, ParsedDocument,
+    Rule, Severity,
+};
+
+fn status_of(report: &geo_core::GeoReport, rule_id: &str) -> CheckStatus {
+    report
+        .checks
+        .iter()
+        .find(|c| c.rule_id == rule_id)
+        .unwrap()
+        .status
+}
+
+#[test]
+fn empty_html_returns_error() {
+    let err = GeoAnalyzer::default()
+        .analyze(&DocumentInput::from_html("   \n  "))
+        .unwrap_err();
+    assert!(matches!(err, GeoError::EmptyInput));
+}
+
+#[test]
+fn ssr_content_inside_root_passes_and_hidden_main_does_not_fail() {
+    let html = r#"
+        <!doctype html>
+        <html lang="ko">
+          <head>
+            <base href="https://docs.example.com/docs/" />
+            <title>SSR Next Export Page</title>
+            <meta name="description" content="Valid static export page with SSR text inside #root." />
+            <link rel="canonical" href="install/" />
+            <script type="application/ld+json">
+              {
+                "@context": "https://schema.org",
+                "@graph": [
+                  { "@type": "Organization", "name": "Example Corp" },
+                  { "@type": "Article", "headline": "Install", "author": "Docs", "datePublished": "2026-01-01" }
+                ]
+              }
+            </script>
+          </head>
+          <body>
+            <div id="root">
+              <main>
+                <h1>Install</h1>
+                <h1>Secondary H1</h1>
+                <h3>Skipped H2</h3>
+                <p>Server-rendered documentation text inside #root is fully readable by non-JS crawlers and must pass raw-html-text without false positives.</p>
+              </main>
+              <main hidden>
+                <p>Hidden secondary view</p>
+              </main>
+            </div>
+            <script src="/bundle.js"></script>
+          </body>
+        </html>
+    "#;
+
+    let llms = "# Example Docs\n\n## Guides\n- [Install](./install/)\n";
+    let input = DocumentInput::from_html(html).with_llms_txt(llms);
+    let report = GeoAnalyzer::default().analyze(&input).unwrap();
+
+    assert!(report.has_no_failures(), "report was: {report:#?}");
+    assert_eq!(status_of(&report, "raw-html-text"), CheckStatus::Pass);
+    assert_eq!(status_of(&report, "semantic-landmarks"), CheckStatus::Pass);
+    assert_eq!(status_of(&report, "json-ld-spec"), CheckStatus::Pass);
+    assert_eq!(status_of(&report, "llms-txt-spec"), CheckStatus::Pass);
+    assert_eq!(status_of(&report, "canonical-and-meta"), CheckStatus::Warn);
+    assert_eq!(status_of(&report, "heading-outline"), CheckStatus::Warn);
+    assert_eq!(report.facts.json_ld_types, vec!["Organization", "Article"]);
+}
+
+#[test]
+fn relative_canonical_without_any_base_url_skips_with_reason() {
+    let html = r#"
+        <html lang="en">
+          <head>
+            <title>Relative Canonical Without Base</title>
+            <link rel="canonical" href="/docs/install/" />
+          </head>
+          <body>
+            <main>
+              <h1>Relative Canonical</h1>
+              <p>Enough visible text to pass raw HTML checks cleanly even without a document URL.</p>
+            </main>
+          </body>
+        </html>
+    "#;
+
+    let report = GeoAnalyzer::default()
+        .analyze(&DocumentInput::from_html(html))
+        .unwrap();
+    let canonical = report
+        .checks
+        .iter()
+        .find(|c| c.rule_id == "canonical-and-meta")
+        .unwrap();
+    assert_eq!(canonical.status, CheckStatus::Skip);
+    assert!(canonical.summary.contains("without a document URL"));
+}
+
+#[test]
+fn json_ld_array_and_duplicate_visible_main_behave_per_spec() {
+    let html = r#"
+        <html lang="en">
+          <head>
+            <title>Array JSON-LD &amp; Duplicate Main</title>
+            <script type="application/ld+json">
+              [
+                { "@context": "https://schema.org", "@type": "WebSite", "name": "Docs", "url": "https://docs.example.com/" },
+                { "@context": "https://schema.org", "@type": "Organization", "name": "Docs Org" }
+              ]
+            </script>
+          </head>
+          <body>
+            <main><p>First visible main landmark with plenty of content for static inspection.</p></main>
+            <main><p>Second visible main landmark violates HTML spec.</p></main>
+          </body>
+        </html>
+    "#;
+
+    let report = GeoAnalyzer::default()
+        .analyze(&DocumentInput::from_html(html))
+        .unwrap();
+    assert_eq!(status_of(&report, "json-ld-spec"), CheckStatus::Pass);
+    assert_eq!(status_of(&report, "semantic-landmarks"), CheckStatus::Fail);
+}
+
+#[test]
+fn rejects_invalid_json_ld_primitives_and_numeric_context_and_empty_llms_txt() {
+    for invalid_ld in ["42", r#"{"@context": 3, "@type": "Article"}"#] {
+        let html = format!(
+            r#"<html lang="en"><head><title>Bad LD</title><script type="application/ld+json">{invalid_ld}</script></head><body><main><h1>Bad LD</h1><p>Static body text long enough to pass raw HTML visibility checks.</p></main></body></html>"#
+        );
+        let report = GeoAnalyzer::default()
+            .analyze(&DocumentInput::from_html(html))
+            .unwrap();
+        assert_eq!(
+            status_of(&report, "json-ld-spec"),
+            CheckStatus::Fail,
+            "expected FAIL for JSON-LD payload `{invalid_ld}`"
+        );
+    }
+
+    // Existing 0-byte llms.txt must FAIL (missing required H1), NOT SKIP
+    let html = r#"<html lang="en"><head><title>Empty llms</title></head><body><main><h1>Ok</h1><p>Static body text long enough to pass raw HTML visibility checks.</p></main></body></html>"#;
+    let empty_llms = GeoAnalyzer::default()
+        .analyze(&DocumentInput::from_html(html).with_llms_txt(""))
+        .unwrap();
+    assert_eq!(status_of(&empty_llms, "llms-txt-spec"), CheckStatus::Fail);
+
+    // Missing llms.txt must SKIP
+    let missing_llms = GeoAnalyzer::default()
+        .analyze(&DocumentInput::from_html(html))
+        .unwrap();
+    assert_eq!(status_of(&missing_llms, "llms-txt-spec"), CheckStatus::Skip);
+}
+
+struct RequireLangKoRule;
+
+impl Rule for RequireLangKoRule {
+    fn id(&self) -> &'static str {
+        "require-lang-ko"
+    }
+
+    fn name(&self) -> &'static str {
+        "Korean lang attribute"
+    }
+
+    fn spec_ref(&self) -> &'static str {
+        "Custom Policy"
+    }
+
+    fn description(&self) -> &'static str {
+        "Ensures <html lang> starts with ko."
+    }
+
+    fn category(&self) -> Category {
+        Category::Metadata
+    }
+
+    fn severity(&self) -> Severity {
+        Severity::Info
+    }
+
+    fn check(&self, doc: &ParsedDocument) -> CheckOutcome {
+        if doc
+            .lang
+            .as_deref()
+            .map(|l| l.starts_with("ko"))
+            .unwrap_or(false)
+        {
+            CheckOutcome::pass("lang is ko", vec![])
+        } else {
+            CheckOutcome::fail("lang is not ko", vec![], vec!["Set lang=\"ko\"".to_string()])
+        }
+    }
+}
+
+#[test]
+fn supports_custom_rules_and_disabling_rules() {
+    let html = r#"<html lang="ko"><body><main><h1>Hi</h1></main></body></html>"#;
+    let report = GeoAnalyzer::empty()
+        .with_rule(RequireLangKoRule)
+        .analyze(&DocumentInput::from_html(html))
+        .unwrap();
+    assert_eq!(report.summary.passed, 1);
+
+    let trimmed = GeoAnalyzer::default().without_rule("llms-txt-spec");
+    assert_eq!(trimmed.rules().len(), 7);
+}

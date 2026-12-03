@@ -1,0 +1,3 @@
+# Docs Site
+
+> Minimal v2.1 llms.txt with an H1 title and summary.

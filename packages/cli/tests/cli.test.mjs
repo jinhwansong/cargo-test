@@ -1,0 +1,271 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import test from 'node:test';
+import { filePathToPathname } from '../dist/scanner.js';
+
+const CLI_BIN = resolve(import.meta.dirname, '../dist/cli.js');
+const CLEAN_HTML = `<!doctype html>
+<html lang="en">
+  <head>
+    <title>Docs Page</title>
+    <meta name="description" content="Static documentation page." />
+    <link rel="canonical" href="https://docs.example.com/docs/install/" />
+  </head>
+  <body>
+    <main>
+      <h1>Docs Page</h1>
+      <p>Static HTML documentation content readable by non-JS crawlers without requiring hydration.</p>
+    </main>
+  </body>
+</html>
+`;
+
+function runCli(args, cwd) {
+  try {
+    const stdout = execFileSync(process.execPath, [CLI_BIN, ...args], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { exitCode: 0, stdout, stderr: '' };
+  } catch (err) {
+    return {
+      exitCode: err.status ?? 2,
+      stdout: err.stdout?.toString() ?? '',
+      stderr: err.stderr?.toString() ?? '',
+    };
+  }
+}
+
+function makeTempWorkspace() {
+  return mkdtempSync(join(tmpdir(), 'geo-cli-test-'));
+}
+
+test('filePathToPathname handles Windows separators, index.html, spaces, Korean, #, and literal %', () => {
+  assert.equal(filePathToPathname('index.html'), '/');
+  assert.equal(filePathToPathname('docs/install/index.html'), '/docs/install/');
+  assert.equal(filePathToPathname('docs\\install\\index.html'), '/docs/install/');
+  assert.equal(filePathToPathname('guide.html'), '/guide.html');
+  assert.equal(filePathToPathname('docs/a#b.html'), '/docs/a%23b.html');
+  assert.equal(filePathToPathname('a%2Fb.html'), '/a%252Fb.html');
+  assert.equal(
+    filePathToPathname('가이드 문서\\소개 페이지.html'),
+    '/%EA%B0%80%EC%9D%B4%EB%93%9C%20%EB%AC%B8%EC%84%9C/%EC%86%8C%EA%B0%9C%20%ED%8E%98%EC%9D%B4%EC%A7%80.html',
+  );
+});
+
+test('policy fixture fails on install OAI-SearchBot (exit 1) and passes after narrowing robots.txt (exit 0)', () => {
+  const dir = makeTempWorkspace();
+  try {
+    mkdirSync(join(dir, 'dist', 'docs', 'install'), { recursive: true });
+    mkdirSync(join(dir, 'dist', 'docs', 'drafts', 'note'), { recursive: true });
+    writeFileSync(join(dir, 'dist', 'docs', 'install', 'index.html'), CLEAN_HTML);
+    writeFileSync(join(dir, 'dist', 'docs', 'drafts', 'note', 'index.html'), CLEAN_HTML);
+    writeFileSync(
+      join(dir, 'dist', 'robots.txt'),
+      'User-agent: OAI-SearchBot\nDisallow: /docs/\n\nUser-agent: GPTBot\nDisallow: /docs/\n',
+    );
+    writeFileSync(
+      join(dir, 'geo.config.json'),
+      JSON.stringify(
+        {
+          baseUrl: 'https://docs.example.com/',
+          policies: [
+            { path: '/docs/**', bots: { 'OAI-SearchBot': 'allow', GPTBot: 'disallow' } },
+            { path: '/docs/drafts/**', bots: { 'OAI-SearchBot': 'disallow' } },
+          ],
+        },
+        null,
+        2,
+      ),
+    );
+
+    // Human output (exit 1)
+    const human = runCli(['./dist', '--config', 'geo.config.json'], dir);
+    assert.equal(human.exitCode, 1);
+    assert.equal(human.stderr, '');
+    assert.match(human.stdout, /FAIL\s+\/docs\/install\/\s+OAI-SearchBot\s+expected=allow\s+actual=disallow/);
+    assert.match(human.stdout, /robots\.txt:2\s+Disallow: \/docs\//);
+    assert.match(human.stdout, /policy: geo\.config\.json\s+policies\[0\]/);
+    assert.match(human.stdout, /2 pages · 4 bot\/path checks · 1 policy failure/);
+
+    // JSON output (exit 1) & deterministic across repeated runs
+    const json1 = runCli(['./dist', '--config', 'geo.config.json', '--format', 'json'], dir);
+    const json2 = runCli(['./dist', '--config', 'geo.config.json', '--format', 'json'], dir);
+    assert.equal(json1.exitCode, 1);
+    assert.equal(json1.stderr, '');
+    assert.equal(json1.stdout, json2.stdout);
+
+    const parsed = JSON.parse(json1.stdout);
+    assert.equal(parsed.schemaVersion, 1);
+    assert.equal(parsed.summary.pages, 2);
+    assert.equal(parsed.summary.policyChecks, 4);
+    assert.equal(parsed.summary.policyFailures, 1);
+    assert.equal(parsed.diagnostics.length, 1);
+    assert.equal(parsed.diagnostics[0].ruleId, 'robots.policy-mismatch');
+    assert.equal(parsed.diagnostics[0].url, 'https://docs.example.com/docs/install/');
+    assert.equal(parsed.diagnostics[0].bot, 'OAI-SearchBot');
+    assert.equal(parsed.diagnostics[0].source.line, 2);
+    assert.equal(parsed.diagnostics[0].policy.index, 0);
+
+    // Narrow robots.txt line 2 to `/docs/drafts/` -> exit 0, all 4 checks pass
+    writeFileSync(
+      join(dir, 'dist', 'robots.txt'),
+      'User-agent: OAI-SearchBot\nDisallow: /docs/drafts/\n\nUser-agent: GPTBot\nDisallow: /docs/\n',
+    );
+    const fixed = runCli(['./dist', '--config', 'geo.config.json', '--format', 'json'], dir);
+    assert.equal(fixed.exitCode, 0);
+    const fixedJson = JSON.parse(fixed.stdout);
+    assert.equal(fixedJson.summary.policyChecks, 4);
+    assert.equal(fixedJson.summary.policyFailures, 0);
+    assert.equal(fixedJson.diagnostics.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('handles missing robots.txt (exit 2 with policy vs SKIP without policy) and empty robots.txt', () => {
+  const dir = makeTempWorkspace();
+  try {
+    mkdirSync(join(dir, 'dist', 'docs'), { recursive: true });
+    writeFileSync(join(dir, 'dist', 'docs', 'index.html'), CLEAN_HTML);
+    writeFileSync(
+      join(dir, 'geo.config.json'),
+      JSON.stringify({
+        baseUrl: 'https://docs.example.com/',
+        policies: [{ path: '/docs/**', bots: { 'OAI-SearchBot': 'allow' } }],
+      }),
+    );
+
+    // No config, no robots.txt -> SKIP, exit 0
+    const noConfig = runCli(['./dist', '--format', 'json'], dir);
+    assert.equal(noConfig.exitCode, 0);
+    const noConfigJson = JSON.parse(noConfig.stdout);
+    assert.equal(noConfigJson.summary.policyChecks, 0);
+
+    // Explicit policy, missing robots.txt -> exit 2 with reason on stderr
+    const missingRobots = runCli(['./dist', '--config', 'geo.config.json'], dir);
+    assert.equal(missingRobots.exitCode, 2);
+    assert.match(missingRobots.stderr, /no robots\.txt was found/i);
+
+    // Existing empty robots.txt -> default allow -> OAI-SearchBot expected=allow passes (exit 0)
+    writeFileSync(join(dir, 'dist', 'robots.txt'), '');
+    const emptyRobots = runCli(['./dist', '--config', 'geo.config.json'], dir);
+    assert.equal(emptyRobots.exitCode, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('returns exit 2 for 0 HTML files or unknown bot name, and warns on unmatched policy path', () => {
+  const dir = makeTempWorkspace();
+  try {
+    mkdirSync(join(dir, 'empty-dist'), { recursive: true });
+    const zeroHtml = runCli(['./empty-dist'], dir);
+    assert.equal(zeroHtml.exitCode, 2);
+    assert.match(zeroHtml.stderr, /No HTML files found/);
+
+    mkdirSync(join(dir, 'dist', '가이드 문서'), { recursive: true });
+    writeFileSync(join(dir, 'dist', '가이드 문서', '소개 페이지.html'), CLEAN_HTML);
+    writeFileSync(join(dir, 'dist', 'robots.txt'), 'User-agent: *\nAllow: /\n');
+
+    writeFileSync(
+      join(dir, 'bad-bot.json'),
+      JSON.stringify({ policies: [{ path: '/**', bots: { UnknownCrawler: 'allow' } }] }),
+    );
+    const badBot = runCli(['./dist', '--config', 'bad-bot.json'], dir);
+    assert.equal(badBot.exitCode, 2);
+    assert.match(badBot.stderr, /unknown bot name/i);
+
+    writeFileSync(
+      join(dir, 'unmatched.json'),
+      JSON.stringify({
+        baseUrl: 'https://docs.example.com/',
+        policies: [{ path: '/nonexistent/**', bots: { 'OAI-SearchBot': 'allow' } }],
+      }),
+    );
+    const unmatched = runCli(['./dist', '--config', 'unmatched.json', '--format', 'json'], dir);
+    assert.equal(unmatched.exitCode, 0);
+    const parsed = JSON.parse(unmatched.stdout);
+    assert.equal(parsed.summary.policyChecks, 0);
+    assert.ok(parsed.warnings.some((w) => w.ruleId === 'policy.unmatched-path'));
+
+    // Typo in config key (`polices` instead of `policies`) -> exit 2
+    writeFileSync(
+      join(dir, 'typo.json'),
+      JSON.stringify({ polices: [{ path: '/**', bots: { 'OAI-SearchBot': 'allow' } }] }),
+    );
+    const typo = runCli(['./dist', '--config', 'typo.json'], dir);
+    assert.equal(typo.exitCode, 2);
+    assert.match(typo.stderr, /unknown field `polices`/i);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('handles Korean robots rule, a#b.html, 0-byte robots disallow, unreadable robots, and 0-byte llms.txt', () => {
+  const dir = makeTempWorkspace();
+  try {
+    mkdirSync(join(dir, 'dist', '문서'), { recursive: true });
+    mkdirSync(join(dir, 'dist', 'docs'), { recursive: true });
+    writeFileSync(join(dir, 'dist', '문서', 'index.html'), CLEAN_HTML);
+    writeFileSync(join(dir, 'dist', 'docs', 'a#b.html'), CLEAN_HTML);
+    writeFileSync(
+      join(dir, 'dist', 'robots.txt'),
+      'User-agent: OAI-SearchBot\nDisallow: /문서/\nDisallow: /docs/a%23b.html$\n',
+    );
+    writeFileSync(
+      join(dir, 'geo.config.json'),
+      JSON.stringify({
+        baseUrl: 'https://docs.example.com/',
+        policies: [
+          { path: '/문서/**', bots: { 'OAI-SearchBot': 'allow' } },
+          { path: '/docs/a%23b.html', bots: { 'OAI-SearchBot': 'allow' } },
+        ],
+      }),
+    );
+
+    const res = runCli(['./dist', '--config', 'geo.config.json', '--format', 'json'], dir);
+    assert.equal(res.exitCode, 1);
+    const parsed = JSON.parse(res.stdout);
+    assert.equal(parsed.summary.policyFailures, 2);
+    const koDiag = parsed.diagnostics.find((d) => d.path === '/%EB%AC%B8%EC%84%9C/');
+    const hashDiag = parsed.diagnostics.find((d) => d.path === '/docs/a%23b.html');
+    assert.equal(koDiag.actual, 'disallow');
+    assert.equal(koDiag.source.line, 2);
+    assert.equal(hashDiag.actual, 'disallow');
+    assert.equal(hashDiag.source.line, 3);
+
+    // 0-byte robots.txt + disallow expectation -> FAIL (exit 1)
+    writeFileSync(join(dir, 'dist', 'robots.txt'), '');
+    writeFileSync(
+      join(dir, 'disallow.json'),
+      JSON.stringify({
+        baseUrl: 'https://docs.example.com/',
+        policies: [{ path: '/문서/**', bots: { 'OAI-SearchBot': 'disallow' } }],
+      }),
+    );
+    const emptyDisallow = runCli(['./dist', '--config', 'disallow.json'], dir);
+    assert.equal(emptyDisallow.exitCode, 1);
+
+    // 0-byte llms.txt -> FAIL (exit 1), NOT SKIP
+    writeFileSync(join(dir, 'dist', 'llms.txt'), '');
+    const emptyLlms = runCli(['./dist', '--format', 'json'], dir);
+    assert.equal(emptyLlms.exitCode, 1);
+    const emptyLlmsJson = JSON.parse(emptyLlms.stdout);
+    assert.ok(emptyLlmsJson.diagnostics.some((d) => d.ruleId === 'llms-txt-spec'));
+
+    // Unreadable robots.txt (directory where file expected) -> exit 2 (not swallowed as absent)
+    rmSync(join(dir, 'dist', 'robots.txt'));
+    rmSync(join(dir, 'dist', 'llms.txt'));
+    mkdirSync(join(dir, 'dist', 'robots.txt'));
+    const unreadableRobots = runCli(['./dist'], dir);
+    assert.equal(unreadableRobots.exitCode, 2);
+    assert.match(unreadableRobots.stderr, /Expected robots\.txt to be a regular file/i);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

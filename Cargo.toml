@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/geo-core",
+    "crates/geo-wasm",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["geo-lint contributors"]
+repository = "https://github.com/example/geo-lint"
+keywords = ["geo", "seo", "llm", "html", "linter"]
+categories = ["web-programming", "text-processing"]
+
+[workspace.dependencies]
+geo-core = { path = "crates/geo-core" }
+scraper = "0.22"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde-wasm-bindgen = "0.6"
+thiserror = "2.0"
+wasm-bindgen = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
