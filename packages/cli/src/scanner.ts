@@ -6,8 +6,10 @@ export interface ScannedPage {
   absolutePath: string;
   /** POSIX-style relative path from the static output root (e.g. `docs/install/index.html`). */
   relativePath: string;
-  /** Public URL pathname (percent-encoded for spaces/non-ASCII, e.g. `/docs/install/`). */
+  /** Output-root-relative pathname (e.g. `/docs/install/`). */
   pathname: string;
+  /** Public URL pathname including any `baseUrl` subpath (e.g. `/project/docs/install/`). */
+  publicPathname: string;
   /** Full public URL when `baseUrl` is configured, otherwise `pathname`. */
   publicUrl: string;
 }
@@ -62,6 +64,16 @@ export function joinPublicUrl(baseUrl: string | undefined, pathname: string): st
   return `${cleanBase}${cleanPath}`;
 }
 
+/** Extracts the pathname portion from a public URL (matching Rust's URL pathname extraction). */
+export function extractPublicPathname(publicUrl: string, fallbackPathname: string): string {
+  try {
+    const parsed = new URL(publicUrl);
+    return parsed.pathname || '/';
+  } catch {
+    return fallbackPathname;
+  }
+}
+
 /** Normalizes any OS file path to deterministic POSIX forward slashes. */
 export function toPosixPath(p: string): string {
   return p.split(sep).join('/').replaceAll('\\', '/');
@@ -85,10 +97,12 @@ export function scanStaticDirectory(rootDir: string, baseUrl?: string): SiteScan
       const relPosix = toPosixPath(relative(rootDir, absPath));
       const pathname = filePathToPathname(relPosix);
       const publicUrl = joinPublicUrl(baseUrl, pathname);
+      const publicPathname = extractPublicPathname(publicUrl, pathname);
       return {
         absolutePath: absPath,
         relativePath: relPosix,
         pathname,
+        publicPathname,
         publicUrl,
       };
     })

@@ -79,11 +79,9 @@ impl PolicyConfig {
     pub fn validate(&self) -> Result<(), GeoError> {
         if let Some(base) = self.base_url.as_deref() {
             let trimmed = base.trim();
-            if !trimmed.is_empty()
-                && !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
-            {
+            if !trimmed.is_empty() && !is_valid_http_base_url(trimmed) {
                 return Err(GeoError::InvalidPolicyConfig(format!(
-                    "baseUrl `{trimmed}` must start with http:// or https://"
+                    "baseUrl `{trimmed}` must be a valid http:// or https:// URL with a non-empty host"
                 )));
             }
         }
@@ -229,6 +227,67 @@ pub fn evaluate_document_policies(
     }
 
     Ok(results)
+}
+
+fn is_valid_http_base_url(raw: &str) -> bool {
+    if raw.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some(after_scheme) = raw
+        .strip_prefix("https://")
+        .or_else(|| raw.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+
+    // Handle bracketed IPv6 host `[::1]:8080` or regular hostname/IPv4 `example.test:8080`
+    let (host, port_opt) = if let Some(rest) = authority.strip_prefix('[') {
+        let Some((ipv6, after_bracket)) = rest.split_once(']') else {
+            return false;
+        };
+        if ipv6.is_empty() {
+            return false;
+        }
+        let port = match after_bracket {
+            "" => None,
+            s if s.starts_with(':') => Some(&s[1..]),
+            _ => return false,
+        };
+        (ipv6, port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+    {
+        return false;
+    }
+
+    if let Some(port) = port_opt {
+        if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+        if port.parse::<u16>().is_err() {
+            return false;
+        }
+    }
+
+    true
 }
 
 fn join_base_url(base_url: Option<&str>, path: &str) -> String {

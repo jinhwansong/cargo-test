@@ -115,6 +115,21 @@ fn unknown_bot_and_missing_robots_txt_return_errors() {
     let typo_err = PolicyConfig::from_json_str(typo_cfg).unwrap_err();
     assert!(matches!(typo_err, GeoError::InvalidPolicyConfig(_)));
 
+    // Invalid baseUrl without host (e.g. "https://", "https:///sub") must fail validation
+    for bad_base in ["https://", "http://", "https:///project/", "https://bad host/"] {
+        let cfg = format!(r#"{{"baseUrl":"{bad_base}","policies":[]}}"#);
+        let err = PolicyConfig::from_json_str(&cfg).unwrap_err();
+        assert!(
+            matches!(err, GeoError::InvalidPolicyConfig(_)),
+            "expected InvalidPolicyConfig for baseUrl `{bad_base}`"
+        );
+    }
+    // Valid baseUrl with subpath must pass validation
+    assert!(PolicyConfig::from_json_str(
+        r#"{"baseUrl":"https://example.test/project/","policies":[]}"#
+    )
+    .is_ok());
+
     // Korean raw UTF-8 policy path matches percent-encoded public URL path
     assert!(policy_path_matches("/문서/**", "/%EB%AC%B8%EC%84%9C/"));
     assert!(policy_path_matches("/문서/**", "/%EB%AC%B8%EC%84%9C/guide/"));

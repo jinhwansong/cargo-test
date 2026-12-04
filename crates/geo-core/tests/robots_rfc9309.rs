@@ -115,3 +115,17 @@ fn rfc9309_utf8_korean_hash_and_encoded_slash_boundaries() {
     let encoded_slash = evaluate_bot_access(robots_slash, "OAI-SearchBot", "/a%2Fb").unwrap();
     assert!(encoded_slash.allowed, "%2F must not match literal /");
 }
+
+#[test]
+fn rfc9309_supports_cr_lf_and_crlf_line_endings_identically() {
+    let lf = "User-agent: GPTBot\nDisallow: /docs/\n";
+    let crlf = "User-agent: GPTBot\r\nDisallow: /docs/\r\n";
+    let cr = "User-agent: GPTBot\rDisallow: /docs/\r";
+
+    for (label, robots) in [("LF", lf), ("CRLF", crlf), ("CR", cr)] {
+        let res = evaluate_bot_access(robots, "GPTBot", "/docs/install/").unwrap();
+        assert!(!res.allowed, "{label} must disallow /docs/install/");
+        assert_eq!(res.matched_line, Some(2), "{label} must report line 2");
+        assert_eq!(res.matched_directive.as_deref(), Some("Disallow: /docs/"));
+    }
+}

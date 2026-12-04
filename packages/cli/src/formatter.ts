@@ -26,18 +26,30 @@ export function formatHumanReport(report: CliJsonReport): string {
     }
   }
 
+  let unmatchedWarnCount = 0;
+  let generalWarnCount = 0;
   for (const warn of report.warnings) {
     if (warn.ruleId === 'policy.unmatched-path' && warn.policy) {
+      unmatchedWarnCount += 1;
       lines.push(
         `WARN  ${warn.path ?? warn.url}  ${warn.message ?? ''} (${warn.policy.file} policies[${warn.policy.index}])`,
       );
+    } else {
+      generalWarnCount += 1;
     }
   }
 
-  const { pages, policyChecks, policyFailures, ruleFailures } = report.summary;
+  const { pages, policyChecks, policyFailures, ruleFailures, warnings, configProvided } =
+    report.summary;
   const pageLabel = pages === 1 ? 'page' : 'pages';
   const checkLabel = policyChecks === 1 ? 'bot/path check' : 'bot/path checks';
   const failureLabel = policyFailures === 1 ? 'policy failure' : 'policy failures';
+  const warnSuffix =
+    warnings > 0
+      ? generalWarnCount > 0
+        ? ` · ${warnings} ${warnings === 1 ? 'warning' : 'warnings'} (${generalWarnCount} rule ${generalWarnCount === 1 ? 'warning' : 'warnings'}; run with --format json for details)`
+        : ` · ${unmatchedWarnCount} ${unmatchedWarnCount === 1 ? 'warning' : 'warnings'}`
+      : '';
 
   if (policyFailures > 0 || ruleFailures > 0) {
     const parts = [`${pages} ${pageLabel}`];
@@ -48,14 +60,18 @@ export function formatHumanReport(report: CliJsonReport): string {
     if (ruleFailures > 0) {
       parts.push(`${ruleFailures} rule ${ruleFailures === 1 ? 'failure' : 'failures'}`);
     }
-    lines.push(parts.join(' · '));
+    lines.push(`${parts.join(' · ')}${warnSuffix}`);
   } else if (policyChecks > 0) {
     lines.push(
-      `PASS  ${pages} ${pageLabel} · ${policyChecks} ${checkLabel} · 0 policy failures`,
+      `PASS  ${pages} ${pageLabel} · ${policyChecks} ${checkLabel} · 0 policy failures${warnSuffix}`,
+    );
+  } else if (configProvided) {
+    lines.push(
+      `PASS  ${pages} ${pageLabel} · 0 bot/path checks matched (0 policy failures)${warnSuffix}`,
     );
   } else {
     lines.push(
-      `PASS  ${pages} ${pageLabel} · 0 failures (policy checks skipped: no --config provided)`,
+      `PASS  ${pages} ${pageLabel} · 0 failures (policy checks skipped: no --config provided)${warnSuffix}`,
     );
   }
 

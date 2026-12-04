@@ -75,8 +75,9 @@ impl Rule for JsonLdSpecRule {
 
             let items = flatten_json_ld_nodes(&parsed);
             if items.is_empty() {
-                hard_errors.push(format!(
-                    "Block #{block_num} contains no JSON-LD node objects."
+                // Per JSON-LD 1.1 §9, empty top-level arrays (`[]`) and empty `@graph` arrays are valid JSON-LD.
+                schema_warnings.push(format!(
+                    "Block #{block_num} is syntactically valid JSON-LD but contains 0 node objects."
                 ));
                 continue;
             }
@@ -178,7 +179,8 @@ pub fn extract_json_ld_types(blocks: &[String]) -> Vec<String> {
 fn is_valid_json_ld_root(value: &Value) -> bool {
     match value {
         Value::Object(_) => true,
-        Value::Array(arr) => !arr.is_empty() && arr.iter().all(|v| v.is_object()),
+        // Per JSON-LD 1.1 §9, an empty array `[]` is a valid JSON-LD document containing 0 nodes.
+        Value::Array(arr) => arr.iter().all(|v| v.is_object()),
         _ => false,
     }
 }

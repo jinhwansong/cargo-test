@@ -1,11 +1,14 @@
+use std::collections::BTreeSet;
+
 use crate::parser::ParsedDocument;
 use crate::rule::{Category, CheckOutcome, Rule, Severity};
 
 /// Verifies HTML metadata (`<title>`, `<html lang>`, `<meta name="description">`) and RFC 6596 canonical links.
 ///
-/// Relative canonical URLs are resolved against a valid HTML `<base href>` and/or document URL.
-/// Recommending an absolute canonical URL is emitted as `WARN` (not `FAIL`), and if no base URL
-/// is available to resolve a relative canonical, the rule reports `SKIP` with an explicit reason.
+/// - Relative canonical URLs are resolved per RFC 3986 §5.2.2 against HTML `<base href>` and/or document URL.
+/// - Duplicate canonical links resolving to the **same** target URL emit `WARN` (RFC 6596 §3 recommends one).
+/// - Duplicate canonical links resolving to **different** target URLs emit `FAIL` (conflicting targets).
+/// - Recommending an absolute canonical URL emits `WARN`, and relative canonicals without any base URL emit `SKIP`.
 pub struct CanonicalAndMetaRule;
 
 impl Rule for CanonicalAndMetaRule {
@@ -22,7 +25,7 @@ impl Rule for CanonicalAndMetaRule {
     }
 
     fn description(&self) -> &'static str {
-        "Checks <title>, <html lang>, <meta description>, and resolves relative canonical links against <base href> and document URL."
+        "Checks <title>, <html lang>, <meta description>, and resolves canonical links per RFC 3986 & RFC 6596."
     }
 
     fn category(&self) -> Category {
@@ -47,27 +50,17 @@ impl Rule for CanonicalAndMetaRule {
             ),
             format!("<meta name=\"description\"> present: {has_desc}"),
             format!(
-                "<link rel=\"canonical\">: {}",
-                doc.canonical_urls
-                    .first()
-                    .map(String::as_str)
-                    .unwrap_or("(missing)")
+                "<link rel=\"canonical\"> ({canonical_count}): {}",
+                if doc.canonical_urls.is_empty() {
+                    "(missing)".to_string()
+                } else {
+                    doc.canonical_urls.join(", ")
+                }
             ),
         ];
 
         if let Some(base) = doc.base_href.as_deref() {
             facts.push(format!("<base href>: {base}"));
-        }
-
-        // Hard spec violation: multiple conflicting canonical links (RFC 6596)
-        if canonical_count > 1 {
-            return CheckOutcome::fail(
-                format!("Found {canonical_count} canonical links; RFC 6596 allows at most one."),
-                facts,
-                vec![
-                    "Keep a single <link rel=\"canonical\"> element per HTML document.".to_string(),
-                ],
-            );
         }
 
         let mut warnings = Vec::new();
@@ -91,21 +84,84 @@ impl Rule for CanonicalAndMetaRule {
                 "Add `<link rel=\"canonical\" href=\"https://...\">` so crawlers deduplicate URL variants cleanly.".to_string(),
             );
         } else {
-            let raw_canonical = &doc.canonical_urls[0];
-            if !is_absolute_http_url(raw_canonical) {
-                match resolve_relative_url(raw_canonical, doc.base_href.as_deref(), doc.url.as_deref()) {
-                    Some(resolved) => {
-                        facts.push(format!("Resolved relative canonical: {resolved}"));
-                        warnings.push(
-                            "Relative canonical URL is valid per RFC 6596 §3, but an absolute URL (`https://...`) is recommended for unambiguous crawling.".to_string(),
-                        );
-                    }
-                    None => {
-                        return CheckOutcome::skip(
-                            "Relative canonical URL cannot be resolved without a document URL or absolute <base href>.",
-                        );
+            let mut resolved_targets = Vec::with_capacity(canonical_count);
+            let mut has_relative = false;
+            let mut unresolved_relative = false;
+
+            for raw_canonical in &doc.canonical_urls {
+                if is_absolute_http_url(raw_canonical) {
+                    resolved_targets.push(raw_canonical.clone());
+                } else {
+                    has_relative = true;
+                    match resolve_relative_url(
+                        raw_canonical,
+                        doc.base_href.as_deref(),
+                        doc.url.as_deref(),
+                    ) {
+                        Some(resolved) => {
+                            facts.push(format!("Resolved relative canonical: {resolved}"));
+                            resolved_targets.push(resolved);
+                        }
+                        None => {
+                            unresolved_relative = true;
+                        }
                     }
                 }
+            }
+
+            if canonical_count > 1 {
+                if unresolved_relative {
+                    // Compare raw strings when base URL is absent; if distinct raw values conflict, fail.
+                    let unique_raw: BTreeSet<&str> =
+                        doc.canonical_urls.iter().map(String::as_str).collect();
+                    if unique_raw.len() > 1 {
+                        return CheckOutcome::fail(
+                            format!(
+                                "Found {canonical_count} conflicting <link rel=\"canonical\"> elements with different targets."
+                            ),
+                            facts,
+                            vec![
+                                "Keep a single <link rel=\"canonical\"> pointing to one authoritative URL."
+                                    .to_string(),
+                            ],
+                        );
+                    }
+                    return CheckOutcome::skip(
+                        "Duplicate relative canonical URLs cannot be resolved without a document URL or absolute <base href>.",
+                    );
+                }
+
+                let unique_resolved: BTreeSet<&str> =
+                    resolved_targets.iter().map(String::as_str).collect();
+                if unique_resolved.len() > 1 {
+                    let targets: Vec<&str> = unique_resolved.into_iter().collect();
+                    facts.push(format!("Conflicting canonical targets: {}", targets.join(" vs ")));
+                    return CheckOutcome::fail(
+                        format!(
+                            "Found {canonical_count} conflicting <link rel=\"canonical\"> elements resolving to {} different URLs.",
+                            targets.len()
+                        ),
+                        facts,
+                        vec![
+                            "Remove conflicting <link rel=\"canonical\"> tags so only one authoritative target URL is declared.".to_string(),
+                        ],
+                    );
+                }
+
+                // RFC 6596 §3 recommends a single canonical link; identical duplicates are WARN, not FAIL.
+                warnings.push(format!(
+                    "Found {canonical_count} duplicate <link rel=\"canonical\"> elements pointing to the same URL; keep a single tag per RFC 6596 §3."
+                ));
+            } else if unresolved_relative {
+                return CheckOutcome::skip(
+                    "Relative canonical URL cannot be resolved without a document URL or absolute <base href>.",
+                );
+            }
+
+            if has_relative {
+                warnings.push(
+                    "Relative canonical URL is valid per RFC 6596 §3, but an absolute URL (`https://...`) is recommended for unambiguous crawling.".to_string(),
+                );
             }
         }
 
@@ -128,7 +184,7 @@ fn is_absolute_http_url(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
 
-/// Resolves a relative URL against an optional `<base href>` and document URL.
+/// Resolves a relative URL against an optional `<base href>` and document URL per RFC 3986 §5.2.2.
 fn resolve_relative_url(
     target: &str,
     base_href: Option<&str>,
@@ -138,7 +194,6 @@ fn resolve_relative_url(
         return Some(target.to_string());
     }
 
-    // Effective base: `<base href>` resolved against `doc_url` if needed.
     let effective_base = match (base_href, doc_url) {
         (Some(base), _) if is_absolute_http_url(base) => base.to_string(),
         (Some(base), Some(doc)) if is_absolute_http_url(doc) => resolve_against(base, doc)?,
@@ -149,38 +204,61 @@ fn resolve_relative_url(
     resolve_against(target, &effective_base)
 }
 
+/// RFC 3986 §5.2.2 reference resolution against an absolute HTTP(S) `base` URL.
 fn resolve_against(reference: &str, base: &str) -> Option<String> {
-    let scheme_end = base.find("://")?;
-    let scheme = &base[..scheme_end];
-    let after_scheme = &base[scheme_end + 3..];
-    let (authority, base_path) = match after_scheme.find('/') {
+    let base_no_frag = base.split('#').next().unwrap_or(base);
+    let scheme_end = base_no_frag.find("://")?;
+    let scheme = &base_no_frag[..scheme_end];
+    let after_scheme = &base_no_frag[scheme_end + 3..];
+    let (authority, base_path_and_query) = match after_scheme.find('/') {
         Some(idx) => (&after_scheme[..idx], &after_scheme[idx..]),
         None => (after_scheme, "/"),
     };
-
-    if let Some(rest) = reference.strip_prefix("//") {
-        return Some(format!("{scheme}://{rest}"));
-    }
-
-    let raw_path = if reference.starts_with('/') {
-        reference.to_string()
-    } else {
-        let base_dir = match base_path.rfind('/') {
-            Some(idx) => &base_path[..=idx],
-            None => "/",
-        };
-        format!("{base_dir}{reference}")
-    };
-
-    let (path_part, query_part) = match raw_path.split_once('?') {
+    let (base_path, base_query) = match base_path_and_query.split_once('?') {
         Some((p, q)) => (p, Some(q)),
-        None => (raw_path.as_str(), None),
+        None => (base_path_and_query, None),
     };
-    let clean_path = normalize_dot_segments(path_part);
 
-    match query_part {
-        Some(q) => Some(format!("{scheme}://{authority}{clean_path}?{q}")),
-        None => Some(format!("{scheme}://{authority}{clean_path}")),
+    let (ref_no_frag, ref_frag) = match reference.split_once('#') {
+        Some((r, f)) => (r, Some(f)),
+        None => (reference, None),
+    };
+
+    let resolved_no_frag = if let Some(rest) = ref_no_frag.strip_prefix("//") {
+        format!("{scheme}://{rest}")
+    } else if ref_no_frag.is_empty() {
+        // Empty reference or fragment-only reference preserves base path and base query
+        match base_query {
+            Some(q) => format!("{scheme}://{authority}{base_path}?{q}"),
+            None => format!("{scheme}://{authority}{base_path}"),
+        }
+    } else if let Some(query) = ref_no_frag.strip_prefix('?') {
+        // RFC 3986 §5.2.2: query-only reference preserves the entire base path (including filename)
+        format!("{scheme}://{authority}{base_path}?{query}")
+    } else {
+        let (ref_path, ref_query) = match ref_no_frag.split_once('?') {
+            Some((p, q)) => (p, Some(q)),
+            None => (ref_no_frag, None),
+        };
+        let merged = if ref_path.starts_with('/') {
+            ref_path.to_string()
+        } else {
+            let base_dir = match base_path.rfind('/') {
+                Some(idx) => &base_path[..=idx],
+                None => "/",
+            };
+            format!("{base_dir}{ref_path}")
+        };
+        let clean_path = normalize_dot_segments(&merged);
+        match ref_query {
+            Some(q) => format!("{scheme}://{authority}{clean_path}?{q}"),
+            None => format!("{scheme}://{authority}{clean_path}"),
+        }
+    };
+
+    match ref_frag {
+        Some(f) => Some(format!("{resolved_no_frag}#{f}")),
+        None => Some(resolved_no_frag),
     }
 }
 
@@ -209,7 +287,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolves_relative_canonical_with_base_and_doc_url() {
+    fn resolves_relative_canonical_including_query_only_per_rfc3986() {
+        assert_eq!(
+            resolve_relative_url(
+                "?lang=ko",
+                None,
+                Some("https://example.test/docs/post.html")
+            )
+            .as_deref(),
+            Some("https://example.test/docs/post.html?lang=ko")
+        );
         assert_eq!(
             resolve_relative_url(
                 "install/",

@@ -37,6 +37,7 @@ export interface CliSummary {
   ruleFailures: number;
   warnings: number;
   skipped: number;
+  configProvided: boolean;
 }
 
 export interface CliJsonReport {
@@ -232,7 +233,7 @@ export function runAudit(options: RunOptions): RunOutcome {
 
     if (validatedPolicy) {
       validatedPolicy.policies.forEach((rule, idx) => {
-        if (wasm.matches_policy_path(rule.path, page.pathname)) {
+        if (wasm.matches_policy_path(rule.path, page.publicPathname)) {
           matchedPolicyIndices.add(idx);
         }
       });
@@ -293,7 +294,7 @@ export function runAudit(options: RunOptions): RunOutcome {
           status: 'FAIL',
           url: page.publicUrl,
           file: page.relativePath,
-          path: page.pathname,
+          path: page.publicPathname,
           message: check.summary,
         });
       } else if (check.status === 'warn') {
@@ -302,7 +303,7 @@ export function runAudit(options: RunOptions): RunOutcome {
           status: 'WARN',
           url: page.publicUrl,
           file: page.relativePath,
-          path: page.pathname,
+          path: page.publicPathname,
           message: check.summary,
         });
       }
@@ -348,6 +349,7 @@ export function runAudit(options: RunOptions): RunOutcome {
       ruleFailures,
       warnings: warningDiagnostics.length,
       skipped: totalSkipped,
+      configProvided: Boolean(options.configPath),
     },
     diagnostics,
     warnings: warningDiagnostics,

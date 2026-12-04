@@ -129,6 +129,7 @@ fn json_ld_array_and_duplicate_visible_main_behave_per_spec() {
 
 #[test]
 fn rejects_invalid_json_ld_primitives_and_numeric_context_and_empty_llms_txt() {
+    // Invalid JSON-LD grammar -> FAIL
     for invalid_ld in ["42", r#"{"@context": 3, "@type": "Article"}"#] {
         let html = format!(
             r#"<html lang="en"><head><title>Bad LD</title><script type="application/ld+json">{invalid_ld}</script></head><body><main><h1>Bad LD</h1><p>Static body text long enough to pass raw HTML visibility checks.</p></main></body></html>"#
@@ -142,6 +143,54 @@ fn rejects_invalid_json_ld_primitives_and_numeric_context_and_empty_llms_txt() {
             "expected FAIL for JSON-LD payload `{invalid_ld}`"
         );
     }
+
+    // Valid empty JSON-LD documents (`[]` and empty `@graph`) -> WARN (NOT FAIL)
+    for empty_valid_ld in ["[]", r#"{"@context":"https://schema.org","@graph":[]}"#] {
+        let html = format!(
+            r#"<html lang="en"><head><title>Empty Valid LD</title><script type="application/ld+json">{empty_valid_ld}</script></head><body><main><h1>Ok</h1><p>Static body text long enough to pass raw HTML visibility checks.</p></main></body></html>"#
+        );
+        let report = GeoAnalyzer::default()
+            .analyze(&DocumentInput::from_html(html))
+            .unwrap();
+        assert_eq!(
+            status_of(&report, "json-ld-spec"),
+            CheckStatus::Warn,
+            "expected WARN (not FAIL) for valid empty JSON-LD `{empty_valid_ld}`"
+        );
+    }
+
+    // Identical duplicate canonical -> WARN (not FAIL); conflicting canonical -> FAIL
+    let dup_same = r#"<html lang="en"><head><title>Dup</title><meta name="description" content="desc"/><link rel="canonical" href="https://example.test/docs/"/><link rel="canonical" href="https://example.test/docs/"/></head><body><main><h1>Dup</h1><p>Static body text long enough to pass raw HTML visibility checks.</p></main></body></html>"#;
+    let dup_same_rep = GeoAnalyzer::default()
+        .analyze(&DocumentInput::from_html(dup_same))
+        .unwrap();
+    assert_eq!(status_of(&dup_same_rep, "canonical-and-meta"), CheckStatus::Warn);
+
+    let dup_conflict = r#"<html lang="en"><head><title>Conflict</title><meta name="description" content="desc"/><link rel="canonical" href="https://example.test/a/"/><link rel="canonical" href="https://example.test/b/"/></head><body><main><h1>Conflict</h1><p>Static body text long enough to pass raw HTML visibility checks.</p></main></body></html>"#;
+    let dup_conflict_rep = GeoAnalyzer::default()
+        .analyze(&DocumentInput::from_html(dup_conflict))
+        .unwrap();
+    assert_eq!(status_of(&dup_conflict_rep, "canonical-and-meta"), CheckStatus::Fail);
+
+    // Query-only relative canonical preserves filename per RFC 3986 §5.2.2
+    let query_canon = r#"<html lang="en"><head><title>Post</title><meta name="description" content="desc"/><link rel="canonical" href="?lang=ko"/></head><body><main><h1>Post</h1><p>Static body text long enough to pass raw HTML visibility checks.</p></main></body></html>"#;
+    let query_rep = GeoAnalyzer::default()
+        .analyze(&DocumentInput::from_html(query_canon).with_url("https://example.test/docs/post.html"))
+        .unwrap();
+    let canon_check = query_rep
+        .checks
+        .iter()
+        .find(|c| c.rule_id == "canonical-and-meta")
+        .unwrap();
+    assert_eq!(canon_check.status, CheckStatus::Warn);
+    assert!(
+        canon_check
+            .facts
+            .iter()
+            .any(|f| f.contains("https://example.test/docs/post.html?lang=ko")),
+        "expected filename preserved in resolved canonical, facts={:?}",
+        canon_check.facts
+    );
 
     // Existing 0-byte llms.txt must FAIL (missing required H1), NOT SKIP
     let html = r#"<html lang="en"><head><title>Empty llms</title></head><body><main><h1>Ok</h1><p>Static body text long enough to pass raw HTML visibility checks.</p></main></body></html>"#;

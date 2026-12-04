@@ -269,3 +269,90 @@ test('handles Korean robots rule, a#b.html, 0-byte robots disallow, unreadable r
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('subpath baseUrl matches public pathname consistently, rejects invalid baseUrl, and handles CR/empty JSON-LD/duplicate canonical/human warnings', () => {
+  const dir = makeTempWorkspace();
+  try {
+    mkdirSync(join(dir, 'dist', 'docs'), { recursive: true });
+    writeFileSync(
+      join(dir, 'dist', 'docs', 'index.html'),
+      `<!doctype html>
+<html lang="en">
+  <head>
+    <title>Subpath Docs</title>
+    <meta name="description" content="Docs under subpath." />
+    <meta name="robots" content="noindex" />
+    <link rel="canonical" href="https://example.test/project/docs/" />
+    <link rel="canonical" href="https://example.test/project/docs/" />
+    <script type="application/ld+json">[]</script>
+    <script type="application/ld+json">{"@context":"https://schema.org","@graph":[]}</script>
+  </head>
+  <body><main><h1>Subpath Docs</h1><p>Static HTML content hosted under /project/ subpath for GitHub Pages.</p></main></body>
+</html>`,
+    );
+    // Standalone CR (\r) line endings per RFC 9309 §2.2
+    writeFileSync(
+      join(dir, 'dist', 'robots.txt'),
+      'User-agent: GPTBot\rDisallow: /project/docs/\r',
+    );
+
+    // 1) Invalid baseUrl "https://" -> exit 2
+    writeFileSync(
+      join(dir, 'bad-base.json'),
+      JSON.stringify({
+        baseUrl: 'https://',
+        policies: [{ path: '/docs/**', bots: { GPTBot: 'allow' } }],
+      }),
+    );
+    assert.equal(runCli(['./dist', '--config', 'bad-base.json'], dir).exitCode, 2);
+
+    // 2) Policy `/docs/**` does NOT match `/project/docs/` -> exit 0, policyChecks 0, 1 unmatched warning, human output accurate
+    writeFileSync(
+      join(dir, 'wrong-prefix.json'),
+      JSON.stringify({
+        baseUrl: 'https://example.test/project/',
+        policies: [{ path: '/docs/**', bots: { GPTBot: 'allow' } }],
+      }),
+    );
+    const wrongPrefixJson = runCli(['./dist', '--config', 'wrong-prefix.json', '--format', 'json'], dir);
+    assert.equal(wrongPrefixJson.exitCode, 0);
+    const wp = JSON.parse(wrongPrefixJson.stdout);
+    assert.equal(wp.summary.policyChecks, 0);
+    assert.equal(wp.summary.ruleFailures, 0);
+    assert.equal(
+      wp.warnings.filter((w) => w.ruleId === 'policy.unmatched-path').length,
+      1,
+    );
+    assert.ok(wp.warnings.some((w) => w.ruleId === 'meta-robots-ai'));
+    assert.ok(wp.warnings.some((w) => w.ruleId === 'json-ld-spec'));
+    assert.ok(wp.warnings.some((w) => w.ruleId === 'canonical-and-meta'));
+
+    const wrongPrefixHuman = runCli(['./dist', '--config', 'wrong-prefix.json'], dir);
+    assert.equal(wrongPrefixHuman.exitCode, 0);
+    assert.doesNotMatch(wrongPrefixHuman.stdout, /no --config provided/);
+    assert.match(wrongPrefixHuman.stdout, /0 bot\/path checks matched/);
+    assert.match(wrongPrefixHuman.stdout, /--format json/);
+
+    // 3) Policy `/project/docs/**` matches `/project/docs/` -> exit 1, 1 failure at line 2 (CR), 0 unmatched warnings
+    writeFileSync(
+      join(dir, 'right-prefix.json'),
+      JSON.stringify({
+        baseUrl: 'https://example.test/project/',
+        policies: [{ path: '/project/docs/**', bots: { GPTBot: 'allow' } }],
+      }),
+    );
+    const rightPrefix = runCli(['./dist', '--config', 'right-prefix.json', '--format', 'json'], dir);
+    assert.equal(rightPrefix.exitCode, 1);
+    const rp = JSON.parse(rightPrefix.stdout);
+    assert.equal(rp.summary.policyChecks, 1);
+    assert.equal(rp.summary.policyFailures, 1);
+    assert.equal(
+      rp.warnings.filter((w) => w.ruleId === 'policy.unmatched-path').length,
+      0,
+    );
+    assert.equal(rp.diagnostics[0].source.line, 2);
+    assert.equal(rp.diagnostics[0].source.directive, 'Disallow: /project/docs/');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

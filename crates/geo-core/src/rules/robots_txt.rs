@@ -167,13 +167,49 @@ pub fn evaluate_bot_access(robots_txt: &str, bot_name: &str, path: &str) -> Opti
     Some(evaluate_bot_from_groups(&groups, bot, &normalized_path))
 }
 
+/// Splits `robots.txt` into lines honoring all RFC 9309 §2.2 EOL forms: CRLF (`\r\n`), LF (`\n`), and CR (`\r`).
+fn split_rfc9309_lines(content: &str) -> Vec<&str> {
+    let bytes = content.as_bytes();
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' => {
+                lines.push(&content[start..i]);
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                start = i;
+            }
+            b'\n' => {
+                lines.push(&content[start..i]);
+                i += 1;
+                start = i;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    if start < bytes.len() {
+        lines.push(&content[start..]);
+    }
+
+    lines
+}
+
 fn parse_robots_txt(content: &str) -> Vec<RobotsGroup> {
     let mut groups: Vec<RobotsGroup> = Vec::new();
     let mut current_agents: Vec<String> = Vec::new();
     let mut current_rules: Vec<PathRule> = Vec::new();
     let mut seen_rule_in_group = false;
 
-    for (zero_idx, raw_line) in content.lines().enumerate() {
+    for (zero_idx, raw_line) in split_rfc9309_lines(content).into_iter().enumerate() {
         let line_no = zero_idx + 1;
         // Strip optional UTF-8 BOM on line 1
         let without_bom = if zero_idx == 0 {
