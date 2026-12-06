@@ -124,11 +124,18 @@ fn unknown_bot_and_missing_robots_txt_return_errors() {
             "expected InvalidPolicyConfig for baseUrl `{bad_base}`"
         );
     }
-    // Valid baseUrl with subpath must pass validation
-    assert!(PolicyConfig::from_json_str(
-        r#"{"baseUrl":"https://example.test/project/","policies":[]}"#
-    )
-    .is_ok());
+    // Valid baseUrl with subpath, dot-segments, and IDN host must pass validation
+    for ok_base in [
+        "https://example.test/project/",
+        "https://example.test/project/v1/../",
+        "https://도메인.example/project/",
+    ] {
+        let cfg = format!(r#"{{"baseUrl":"{ok_base}","policies":[]}}"#);
+        assert!(
+            PolicyConfig::from_json_str(&cfg).is_ok(),
+            "expected valid baseUrl `{ok_base}`"
+        );
+    }
 
     // Korean raw UTF-8 policy path matches percent-encoded public URL path
     assert!(policy_path_matches("/문서/**", "/%EB%AC%B8%EC%84%9C/"));

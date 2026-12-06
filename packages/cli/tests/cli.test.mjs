@@ -356,3 +356,88 @@ test('subpath baseUrl matches public pathname consistently, rejects invalid base
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('normalizes dot-segment baseUrl, accepts IDN host, normalizes canonicals, and rejects non-object @graph', () => {
+  const dir = makeTempWorkspace();
+  try {
+    mkdirSync(join(dir, 'dist', 'docs'), { recursive: true });
+    writeFileSync(
+      join(dir, 'dist', 'docs', 'index.html'),
+      `<!doctype html>
+<html lang="en">
+  <head>
+    <title>Normalized</title>
+    <meta name="description" content="desc" />
+    <link rel="canonical" href="https://EXAMPLE.TEST:443/docs/" />
+    <link rel="canonical" href="https://example.test/docs/" />
+  </head>
+  <body><main><h1>Normalized</h1><p>Static HTML content long enough for raw HTML visibility checks.</p></main></body>
+</html>`,
+    );
+    writeFileSync(
+      join(dir, 'dist', 'robots.txt'),
+      'User-agent: GPTBot\nDisallow: /project/docs/\n',
+    );
+
+    // 1) Dot-segment baseUrl `https://example.test/project/v1/../` -> normalized `/project/docs/` -> exit 1, 1 failure, 0 unmatched
+    writeFileSync(
+      join(dir, 'dot-base.json'),
+      JSON.stringify({
+        baseUrl: 'https://example.test/project/v1/../',
+        policies: [{ path: '/project/docs/**', bots: { GPTBot: 'allow' } }],
+      }),
+    );
+    const dotRes = runCli(['./dist', '--config', 'dot-base.json', '--format', 'json'], dir);
+    assert.equal(dotRes.exitCode, 1);
+    const dotJson = JSON.parse(dotRes.stdout);
+    assert.equal(dotJson.summary.policyChecks, 1);
+    assert.equal(dotJson.summary.policyFailures, 1);
+    assert.equal(dotJson.diagnostics[0].source.line, 2);
+    assert.equal(dotJson.warnings.filter((w) => w.ruleId === 'policy.unmatched-path').length, 0);
+    // Identical canonicals with uppercase host + :443 -> WARN (not FAIL)
+    assert.equal(dotJson.summary.ruleFailures, 0);
+
+    // 2) IDN baseUrl `https://도메인.example/project/` -> valid (NOT exit 2), evaluates policy -> exit 1
+    writeFileSync(
+      join(dir, 'idn-base.json'),
+      JSON.stringify({
+        baseUrl: 'https://도메인.example/project/',
+        policies: [{ path: '/project/docs/**', bots: { GPTBot: 'allow' } }],
+      }),
+    );
+    const idnRes = runCli(['./dist', '--config', 'idn-base.json', '--format', 'json'], dir);
+    assert.equal(idnRes.exitCode, 1);
+    assert.equal(JSON.parse(idnRes.stdout).summary.policyFailures, 1);
+
+    // 3) `/a//b` vs `/a/b` -> FAIL (exit 1); `./guide` vs `guide` without base -> SKIP (exit 0); `@graph: [42]` -> FAIL (exit 1)
+    writeFileSync(
+      join(dir, 'dist', 'docs', 'index.html'),
+      `<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"/><link rel="canonical" href="/a//b"/><link rel="canonical" href="/a/b"/></head><body><main><h1>T</h1><p>Enough static visible text for raw HTML check.</p></main></body></html>`,
+    );
+    assert.equal(runCli(['./dist', '--config', 'dot-base.json'], dir).exitCode, 1);
+    const emptySegNoPolicy = runCli(['./dist', '--format', 'json'], dir);
+    // Without baseUrl, relative canonicals cannot be resolved -> SKIP (exit 0)
+    assert.equal(emptySegNoPolicy.exitCode, 0);
+    writeFileSync(
+      join(dir, 'only-base.json'),
+      JSON.stringify({ baseUrl: 'https://example.test/', policies: [] }),
+    );
+    assert.equal(runCli(['./dist', '--config', 'only-base.json'], dir).exitCode, 1);
+
+    writeFileSync(
+      join(dir, 'dist', 'docs', 'index.html'),
+      `<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"/><link rel="canonical" href="./guide"/><link rel="canonical" href="guide"/></head><body><main><h1>T</h1><p>Enough static visible text for raw HTML check.</p></main></body></html>`,
+    );
+    assert.equal(runCli(['./dist'], dir).exitCode, 0);
+
+    writeFileSync(
+      join(dir, 'dist', 'docs', 'index.html'),
+      `<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"/><script type="application/ld+json">{"@context":"https://schema.org","@graph":[42]}</script></head><body><main><h1>T</h1><p>Enough static visible text for raw HTML check.</p></main></body></html>`,
+    );
+    const badGraph = runCli(['./dist', '--format', 'json'], dir);
+    assert.equal(badGraph.exitCode, 1);
+    assert.ok(JSON.parse(badGraph.stdout).diagnostics.some((d) => d.ruleId === 'json-ld-spec'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

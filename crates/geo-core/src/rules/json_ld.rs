@@ -73,6 +73,11 @@ impl Rule for JsonLdSpecRule {
                 continue;
             }
 
+            if let Some(err) = validate_graph_structure(&parsed, block_num) {
+                hard_errors.push(err);
+                continue;
+            }
+
             let items = flatten_json_ld_nodes(&parsed);
             if items.is_empty() {
                 // Per JSON-LD 1.1 §9, empty top-level arrays (`[]`) and empty `@graph` arrays are valid JSON-LD.
@@ -215,15 +220,29 @@ fn is_valid_context_item(item: &Value) -> bool {
     }
 }
 
+/// Validates that an explicit `@graph` member, if present, is either a JSON node object
+/// or an array containing strictly JSON node objects (empty `@graph: []` is valid).
+fn validate_graph_structure(value: &Value, block_num: usize) -> Option<String> {
+    let Value::Object(map) = value else {
+        return None;
+    };
+    let graph = map.get("@graph")?;
+    match graph {
+        Value::Object(_) => None,
+        Value::Array(arr) if arr.iter().all(|v| v.is_object()) => None,
+        _ => Some(format!(
+            "Block #{block_num} `@graph` must be a node object or an array of node objects (found non-object element)."
+        )),
+    }
+}
+
 fn flatten_json_ld_nodes(value: &Value) -> Vec<&Value> {
     match value {
-        Value::Object(map) => {
-            if let Some(Value::Array(graph)) = map.get("@graph") {
-                graph.iter().filter(|v| v.is_object()).collect()
-            } else {
-                vec![value]
-            }
-        }
+        Value::Object(map) => match map.get("@graph") {
+            Some(Value::Array(graph)) => graph.iter().filter(|v| v.is_object()).collect(),
+            Some(node @ Value::Object(_)) => vec![node],
+            _ => vec![value],
+        },
         Value::Array(arr) => arr.iter().filter(|v| v.is_object()).collect(),
         _ => Vec::new(),
     }

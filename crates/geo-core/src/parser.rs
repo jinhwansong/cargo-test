@@ -1,6 +1,7 @@
 use std::sync::OnceLock;
 
 use scraper::{ElementRef, Html, Node, Selector};
+use url::Url;
 
 use crate::error::GeoError;
 use crate::input::DocumentInput;
@@ -332,6 +333,13 @@ fn is_block_tag(name: &str) -> bool {
 }
 
 fn extract_path(raw_url: &str) -> String {
+    if let Ok(parsed) = Url::parse(raw_url) {
+        return match parsed.query() {
+            Some(q) => format!("{}?{q}", parsed.path()),
+            None => parsed.path().to_string(),
+        };
+    }
+
     let without_scheme = raw_url
         .strip_prefix("https://")
         .or_else(|| raw_url.strip_prefix("http://"))

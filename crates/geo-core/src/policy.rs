@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::error::GeoError;
 use crate::parser::ParsedDocument;
@@ -239,55 +240,20 @@ fn is_valid_http_base_url(raw: &str) -> bool {
     else {
         return false;
     };
-    let authority = after_scheme
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default();
-    if authority.is_empty() || authority.contains('@') {
+    // Reject empty authority like `https://` or `https:///project/` before WHATWG slash-collapsing.
+    if after_scheme.is_empty() || after_scheme.starts_with('/') {
         return false;
     }
-
-    // Handle bracketed IPv6 host `[::1]:8080` or regular hostname/IPv4 `example.test:8080`
-    let (host, port_opt) = if let Some(rest) = authority.strip_prefix('[') {
-        let Some((ipv6, after_bracket)) = rest.split_once(']') else {
-            return false;
-        };
-        if ipv6.is_empty() {
-            return false;
-        }
-        let port = match after_bracket {
-            "" => None,
-            s if s.starts_with(':') => Some(&s[1..]),
-            _ => return false,
-        };
-        (ipv6, port)
-    } else if let Some((h, p)) = authority.rsplit_once(':') {
-        (h, Some(p))
-    } else {
-        (authority, None)
+    let Ok(parsed) = Url::parse(raw) else {
+        return false;
     };
-
-    if host.is_empty()
-        || host.starts_with('.')
-        || host.ends_with('.')
-        || host.contains("..")
-        || !host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
-    {
+    if !matches!(parsed.scheme(), "http" | "https") {
         return false;
     }
-
-    if let Some(port) = port_opt {
-        if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
-            return false;
-        }
-        if port.parse::<u16>().is_err() {
-            return false;
-        }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
     }
-
-    true
+    parsed.host_str().map(|h| !h.is_empty()).unwrap_or(false)
 }
 
 fn join_base_url(base_url: Option<&str>, path: &str) -> String {

@@ -54,14 +54,22 @@ export function filePathToPathname(relativeFilePath: string): string {
   return `/${encoded.join('/')}`;
 }
 
-/** Joins an optional `baseUrl` (`https://docs.example.com/`) with a pathname (`/docs/install/`). */
+/**
+ * Joins an optional `baseUrl` (`https://example.test/project/v1/../`) with a root-relative pathname
+ * (`/docs/install/`) and serializes once via WHATWG `new URL(...)` so Node CLI and Rust receive
+ * the exact same normalized URL and pathname.
+ */
 export function joinPublicUrl(baseUrl: string | undefined, pathname: string): string {
-  if (!baseUrl || !baseUrl.trim()) {
-    return pathname;
-  }
-  const cleanBase = baseUrl.trim().replace(/\/+$/, '');
   const cleanPath = pathname.startsWith('/') ? pathname : `/${pathname}`;
-  return `${cleanBase}${cleanPath}`;
+  if (!baseUrl || !baseUrl.trim()) {
+    return cleanPath;
+  }
+  const normalizedBase = new URL(baseUrl.trim());
+  const basePath = normalizedBase.pathname.endsWith('/')
+    ? normalizedBase.pathname
+    : `${normalizedBase.pathname}/`;
+  const relativeSubPath = cleanPath.replace(/^\/+/, '');
+  return new URL(relativeSubPath, `${normalizedBase.origin}${basePath}`).href;
 }
 
 /** Extracts the pathname portion from a public URL (matching Rust's URL pathname extraction). */
