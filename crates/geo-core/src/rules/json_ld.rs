@@ -220,19 +220,42 @@ fn is_valid_context_item(item: &Value) -> bool {
     }
 }
 
-/// Validates that an explicit `@graph` member, if present, is either a JSON node object
-/// or an array containing strictly JSON node objects (empty `@graph: []` is valid).
+/// Recursively validates that every `@graph` member (whether on a root object, inside a
+/// top-level JSON-LD array, or nested inside another `@graph`) is a node object or an array
+/// containing strictly node objects (`@graph: []` is valid).
 fn validate_graph_structure(value: &Value, block_num: usize) -> Option<String> {
-    let Value::Object(map) = value else {
-        return None;
-    };
-    let graph = map.get("@graph")?;
-    match graph {
-        Value::Object(_) => None,
-        Value::Array(arr) if arr.iter().all(|v| v.is_object()) => None,
-        _ => Some(format!(
-            "Block #{block_num} `@graph` must be a node object or an array of node objects (found non-object element)."
-        )),
+    match value {
+        Value::Array(arr) => {
+            for item in arr {
+                if let Some(err) = validate_graph_structure(item, block_num) {
+                    return Some(err);
+                }
+            }
+            None
+        }
+        Value::Object(map) => {
+            let graph = map.get("@graph")?;
+            match graph {
+                Value::Object(_) => validate_graph_structure(graph, block_num),
+                Value::Array(arr) => {
+                    if !arr.iter().all(|v| v.is_object()) {
+                        return Some(format!(
+                            "Block #{block_num} `@graph` must be a node object or an array of node objects (found non-object element)."
+                        ));
+                    }
+                    for item in arr {
+                        if let Some(err) = validate_graph_structure(item, block_num) {
+                            return Some(err);
+                        }
+                    }
+                    None
+                }
+                _ => Some(format!(
+                    "Block #{block_num} `@graph` must be a node object or an array of node objects."
+                )),
+            }
+        }
+        _ => None,
     }
 }
 

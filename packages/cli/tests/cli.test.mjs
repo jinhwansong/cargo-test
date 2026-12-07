@@ -432,11 +432,27 @@ test('normalizes dot-segment baseUrl, accepts IDN host, normalizes canonicals, a
 
     writeFileSync(
       join(dir, 'dist', 'docs', 'index.html'),
-      `<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"/><script type="application/ld+json">{"@context":"https://schema.org","@graph":[42]}</script></head><body><main><h1>T</h1><p>Enough static visible text for raw HTML check.</p></main></body></html>`,
+      `<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"/><script type="application/ld+json">{"@context":"https://schema.org","@type":"Thing","@graph":[42]}</script></head><body><main><h1>T</h1><p>Enough static visible text for raw HTML check.</p></main></body></html>`,
     );
     const badGraph = runCli(['./dist', '--format', 'json'], dir);
     assert.equal(badGraph.exitCode, 1);
     assert.ok(JSON.parse(badGraph.stdout).diagnostics.some((d) => d.ruleId === 'json-ld-spec'));
+
+    // Top-level array wrapping invalid @graph: [42] -> FAIL (exit 1)
+    writeFileSync(
+      join(dir, 'dist', 'docs', 'index.html'),
+      `<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"/><script type="application/ld+json">[{"@context":"https://schema.org","@type":"Thing","@graph":[42]}]</script></head><body><main><h1>T</h1><p>Enough static visible text for raw HTML check.</p></main></body></html>`,
+    );
+    const badArrayGraph = runCli(['./dist', '--format', 'json'], dir);
+    assert.equal(badArrayGraph.exitCode, 1);
+    assert.ok(JSON.parse(badArrayGraph.stdout).diagnostics.some((d) => d.ruleId === 'json-ld-spec'));
+
+    // Top-level array wrapping valid @graph node objects -> PASS (exit 0)
+    writeFileSync(
+      join(dir, 'dist', 'docs', 'index.html'),
+      `<!doctype html><html lang="en"><head><title>T</title><meta name="description" content="d"/><script type="application/ld+json">[{"@context":"https://schema.org","@type":"Thing","@graph":[{"@type":"Thing"}]}]</script></head><body><main><h1>T</h1><p>Enough static visible text for raw HTML check.</p></main></body></html>`,
+    );
+    assert.equal(runCli(['./dist'], dir).exitCode, 0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

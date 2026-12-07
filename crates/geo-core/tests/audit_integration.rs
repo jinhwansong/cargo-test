@@ -129,11 +129,12 @@ fn json_ld_array_and_duplicate_visible_main_behave_per_spec() {
 
 #[test]
 fn rejects_invalid_json_ld_primitives_and_numeric_context_and_empty_llms_txt() {
-    // Invalid JSON-LD grammar -> FAIL (including non-object elements in non-empty @graph)
+    // Invalid JSON-LD grammar -> FAIL (including non-object elements in root or top-level array @graph)
     for invalid_ld in [
         "42",
         r#"{"@context": 3, "@type": "Article"}"#,
-        r#"{"@context": "https://schema.org", "@graph": [42]}"#,
+        r#"{"@context": "https://schema.org", "@type": "Thing", "@graph": [42]}"#,
+        r#"[{"@context": "https://schema.org", "@type": "Thing", "@graph": [42]}]"#,
     ] {
         let html = format!(
             r#"<html lang="en"><head><title>Bad LD</title><script type="application/ld+json">{invalid_ld}</script></head><body><main><h1>Bad LD</h1><p>Static body text long enough to pass raw HTML visibility checks.</p></main></body></html>"#
@@ -147,6 +148,16 @@ fn rejects_invalid_json_ld_primitives_and_numeric_context_and_empty_llms_txt() {
             "expected FAIL for JSON-LD payload `{invalid_ld}`"
         );
     }
+
+    // Valid top-level array containing an object with valid @graph node objects -> PASS
+    let valid_array_graph = r#"<html lang="en"><head><title>Ok</title><script type="application/ld+json">[{"@context":"https://schema.org","@type":"Thing","@graph":[{"@type":"Thing"}]}]</script></head><body><main><h1>Ok</h1><p>Static body text long enough to pass raw HTML visibility checks.</p></main></body></html>"#;
+    let valid_array_graph_rep = GeoAnalyzer::default()
+        .analyze(&DocumentInput::from_html(valid_array_graph))
+        .unwrap();
+    assert_eq!(
+        status_of(&valid_array_graph_rep, "json-ld-spec"),
+        CheckStatus::Pass
+    );
 
     // Valid empty JSON-LD documents (`[]` and empty `@graph`) -> WARN (NOT FAIL)
     for empty_valid_ld in ["[]", r#"{"@context":"https://schema.org","@graph":[]}"#] {
